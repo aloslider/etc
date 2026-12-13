@@ -1,0 +1,11 @@
+[Unit]
+Description=Weekly check that btrfs still has unallocated space
+
+[Timer]
+OnCalendar=Sun *-*-* 04:00:00
+AccuracySec=1h
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

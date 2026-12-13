@@ -1,0 +1,32 @@
+{{ if eq .chezmoi.os "linux" -}}
+#!/bin/sh
+set -eu
+# {{ output "sh" "-c" (print "find " (quote (print .chezmoi.sourceDir "/systemd/system")) " -maxdepth 1 -type f \\( -name '*.service' -o -name '*.timer' \\) -print0 | sort -z | xargs -0 sha256sum | sha256sum") }}
+
+unit_dir={{ print .chezmoi.sourceDir "/systemd/system" | quote }}
+
+systemctl daemon-reload
+
+for unit in "$unit_dir"/*.service "$unit_dir"/*.timer; do
+  [ -f "$unit" ] || continue
+  name=${unit##*/}
+  if ! grep -q '^\[Install\]' "$unit"; then
+    continue
+  fi
+  case $name in
+    *.timer)
+      echo "enable --now $name"
+      systemctl enable --now "$name"
+      ;;
+    *)
+      if grep -q '^Type=oneshot' "$unit"; then
+        echo "enable $name"
+        systemctl enable "$name"
+      else
+        echo "enable --now $name"
+        systemctl enable --now "$name"
+      fi
+      ;;
+  esac
+done
+{{ end }}

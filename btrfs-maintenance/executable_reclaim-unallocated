@@ -1,0 +1,135 @@
+#!/bin/bash
+# df counts holes inside allocated chunks as free. Pacman needs Device
+# unallocated space to create a new metadata chunk (DUP: 1 GiB written twice).
+# This compacts under-used data chunks until that pool is at least 10 GiB.
+# It is not a full balance and it does not rewrite chunks that are already full.
+set -euo pipefail
+
+mount=/
+target=$((10 * 1024 * 1024 * 1024))
+batch=8
+max_rounds=30
+
+bytes() {
+  btrfs filesystem usage -b "$mount" | awk '/Device unallocated:/ { print $3; exit }'
+}
+
+human() {
+  numfmt --to=iec --suffix=B "$1"
+}
+
+require_number() {
+  case $1 in
+    ''|*[!0-9]*)
+      echo "could not read Device unallocated on $mount" >&2
+      exit 1
+      ;;
+  esac
+}
+
+workspace_help() {
+  echo "unallocated space is still $(human "$unallocated")." >&2
+  echo "Add an empty USB stick so balance has workspace, then remove it:" >&2
+  echo "  lsblk" >&2
+  echo "  btrfs device add /dev/disk/by-id/<usb> $mount" >&2
+  echo "  btrfs balance start -dusage=85,limit=16 $mount" >&2
+  echo "  btrfs device remove /dev/disk/by-id/<usb> $mount" >&2
+  echo "device add refuses a disk that already has a filesystem. Forcing it erases that disk." >&2
+  echo "Do not add the Windows NVMe. Do not add a loop file stored on this filesystem." >&2
+  exit 1
+}
+
+RELOCATED=0
+run_balance() {
+  local output rc
+  set +e
+  output=$(btrfs balance start "$@" "$mount" 2>&1)
+  rc=$?
+  set -e
+  printf '%s\n' "$output"
+  if (( rc != 0 )); then
+    echo "btrfs balance start $* failed (exit $rc)" >&2
+    workspace_help
+  fi
+  RELOCATED=$(printf '%s\n' "$output" | sed -n 's/.*had to relocate \([0-9][0-9]*\) out of.*/\1/p' | tail -1)
+  if [[ -z $RELOCATED ]]; then
+    echo "balance finished without a relocate count; reading usage again"
+    RELOCATED=-1
+  fi
+}
+
+on_stop() {
+  echo "stop requested; cancelling balance"
+  btrfs balance cancel "$mount" || true
+  exit 143
+}
+trap on_stop TERM INT
+
+status=$(btrfs balance status "$mount" 2>&1 || true)
+if printf '%s\n' "$status" | grep -Eq 'is running|is paused'; then
+  echo "a balance is already running or paused; leaving it alone"
+  printf '%s\n' "$status"
+  exit 0
+fi
+
+if systemctl is-active --quiet fstrim.service; then
+  echo "fstrim.service is running; skipping so the two jobs do not stack"
+  exit 0
+fi
+
+unallocated=$(bytes)
+require_number "$unallocated"
+echo "unallocated $(human "$unallocated"), target $(human "$target")"
+if (( unallocated >= target )); then
+  echo "unallocated space is already above the target"
+  exit 0
+fi
+
+echo "dropping empty data and metadata chunks"
+run_balance -dusage=0 -musage=0
+unallocated=$(bytes)
+require_number "$unallocated"
+echo "unallocated $(human "$unallocated") after empty-chunk pass"
+if (( unallocated >= target )); then
+  echo "target reached"
+  exit 0
+fi
+
+for filter in 20 40 60 75 85; do
+  rounds=0
+  stall=0
+  prev=$unallocated
+  while (( unallocated < target )); do
+    if (( rounds >= max_rounds )); then
+      echo "stopped after $max_rounds batches at usage=$filter" >&2
+      workspace_help
+    fi
+    rounds=$((rounds + 1))
+    echo "relocating up to $batch data chunks used less than ${filter}%"
+    run_balance "-dusage=${filter},limit=${batch}"
+    if (( RELOCATED == 0 )); then
+      echo "no data chunks under ${filter}% in this pass"
+      break
+    fi
+    unallocated=$(bytes)
+    require_number "$unallocated"
+    echo "unallocated $(human "$unallocated")"
+    if (( unallocated <= prev )); then
+      stall=$((stall + 1))
+    else
+      stall=0
+    fi
+    prev=$unallocated
+    if (( stall >= 2 )); then
+      echo "balance moved chunks but unallocated space did not grow" >&2
+      workspace_help
+    fi
+  done
+  if (( unallocated >= target )); then
+    echo "target reached"
+    exit 0
+  fi
+done
+
+echo "remaining data chunks are fuller than 85%" >&2
+workspace_help

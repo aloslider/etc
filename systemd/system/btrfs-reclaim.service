@@ -1,0 +1,19 @@
+[Unit]
+Description=Return unused btrfs chunk space to the unallocated pool
+Documentation=man:btrfs-balance(8)
+ConditionPathExists=/etc/btrfs-maintenance/reclaim-unallocated
+OnFailure=noctalia-job-notify@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/etc/btrfs-maintenance/reclaim-unallocated
+ExecStartPost=-/etc/systemd/noctalia-job-notify finished %n
+Nice=19
+IOSchedulingClass=idle
+IOSchedulingPriority=7
+CPUSchedulingPolicy=idle
+OOMScoreAdjust=1000
+KillMode=process
+TimeoutStartSec=6h
+TimeoutStopSec=3min
+ExecStop=/bin/bash -c 'btrfs balance cancel / || true'
