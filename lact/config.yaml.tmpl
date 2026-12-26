@@ -1,0 +1,22 @@
+version: 7
+admin_user: {{ .chezmoi.username }}
+admin_group: {{ .chezmoi.group }}
+daemon:
+  log_level: info
+apply_settings_timer: 5
+gpus:
+  10DE:2F04-1043:89F2-0000:01:00.0:
+    fan_control_enabled: true
+    fan_control_settings:
+      mode: curve
+      static_speed: 0.3
+      temperature_key: edge
+      interval_ms: 500
+      curve:
+        50: 0.30
+        55: 0.40
+        65: 0.55
+        75: 0.70
+        82: 1.00
+      spindown_delay_ms: 5000
+      change_threshold: 2

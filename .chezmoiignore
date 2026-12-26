@@ -1,0 +1,3 @@
+{{- if not (output "sh" "-c" "lspci -d 10de:2f04 -n") }}
+lact/config.yaml
+{{- end }}
